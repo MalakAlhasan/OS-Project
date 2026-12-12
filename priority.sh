@@ -1,75 +1,61 @@
 #!/bin/bash
+# shellcheck disable=SC2034,SC2154
+# =====================================================================
+# priority.sh - decides which process runs next
+# ---------------------------------------------------------------------
+# Rule 1: the process with the higher priority is selected.
+# Rule 2: if priorities are equal -> SRTF (Shortest Remaining Time First,
+#         preemptive): the one with the smaller remaining time wins.
+#         If the remaining time is also equal, the one that arrived
+#         first wins (then the one entered first).
+# Only processes that already arrived (AT <= time) and are not finished
+# (REM > 0) are candidates. If nobody is ready, the CPU stays idle.
+#
+# Provides:  pick_process <time>   -> sets SELECTED (index, or -1 = idle)
+# Needs:     N, AT[], PRIO[], REM[]   (REM[] is maintained by scheduling.sh)
+# =====================================================================
 
-# 0 = smaller number means higher priority (1 is the highest)
-# 1 = bigger number means higher priority
-HIGHER_NUMBER_IS_BETTER=0
+# 1 -> a SMALLER priority number means HIGHER priority (1 is the best)
+# 0 -> a BIGGER  priority number means HIGHER priority
+LOWER_IS_HIGHER=1
 
-DONE=()          # DONE[i]=1 when process i has finished
-SELECTED=-1      # result: index of chosen process, or -1
-NEXT_ARRIVAL=-1  # result: earliest arrival of an unfinished process
-
-# Pick the next process at the given time.
-# Rule 1: best priority. Tie: smallest BT (SJF). Tie: earliest AT.
-priority_select_next() {
-    local now=$1 i key_i key_s
-    SELECTED=-1
-
-    for ((i=0; i<${#PID[@]}; i++)); do
-        [[ "${DONE[i]}" == "1" ]] && continue   # already finished
-        (( AT[i] > now )) && continue           # not arrived yet
-
-        if (( SELECTED == -1 )); then
-            SELECTED=$i
-            continue
-        fi
-
-        key_i=$(( HIGHER_NUMBER_IS_BETTER == 1 ? -PRIORITY[i] : PRIORITY[i] ))
-        key_s=$(( HIGHER_NUMBER_IS_BETTER == 1 ? -PRIORITY[SELECTED] : PRIORITY[SELECTED] ))
-
-        if (( key_i < key_s )); then
-            SELECTED=$i
-        elif (( key_i == key_s )); then
-            if (( BT[i] < BT[SELECTED] )); then
-                SELECTED=$i
-            elif (( BT[i] == BT[SELECTED] && AT[i] < AT[SELECTED] )); then
-                SELECTED=$i
-            fi
-        fi
-    done
-}
-
-# Used when the CPU is idle: when does the next process arrive?
-priority_next_arrival() {
-    local i
-    NEXT_ARRIVAL=-1
-    for ((i=0; i<${#PID[@]}; i++)); do
-        [[ "${DONE[i]}" == "1" ]] && continue
-        if (( NEXT_ARRIVAL == -1 || AT[i] < NEXT_ARRIVAL )); then
-            NEXT_ARRIVAL=${AT[i]}
-        fi
-    done
-}
-
-# Quick test when run directly
-if [[ "${BASH_SOURCE[0]}" == "$0" ]]; then
-    PID=(P1 P2 P3 P4)
-    AT=(0 0 0 20)
-    BT=(5 3 4 2)
-    PRIORITY=(2 1 1 3)
-
-    t=0
-    left=${#PID[@]}
-    while (( left > 0 )); do
-        priority_select_next $t
-        if (( SELECTED == -1 )); then
-            priority_next_arrival
-            echo "t=$t: CPU idle until $NEXT_ARRIVAL"
-            t=$NEXT_ARRIVAL
-        else
-            echo "t=$t: run ${PID[SELECTED]}"
-            t=$(( t + BT[SELECTED] ))
-            DONE[SELECTED]=1
-            left=$(( left - 1 ))
-        fi
-    done
+if (( LOWER_IS_HIGHER )); then
+    PRIORITY_RULE_TEXT="smaller priority number = higher priority"
+else
+    PRIORITY_RULE_TEXT="bigger priority number = higher priority"
 fi
+
+# true if process $1 has a strictly higher priority than process $2
+_has_higher_priority() {
+    if (( LOWER_IS_HIGHER )); then
+        (( PRIO[$1] < PRIO[$2] ))
+    else
+        (( PRIO[$1] > PRIO[$2] ))
+    fi
+}
+
+# SRTF tie-break: true if process $1 beats process $2 (equal priorities)
+_wins_tiebreak() {
+    (( REM[$1] < REM[$2] )) && return 0
+    (( REM[$1] == REM[$2] && AT[$1] < AT[$2] )) && return 0
+    return 1
+}
+
+pick_process() {
+    local t=$1 i best=-1
+
+    for (( i = 0; i < N; i++ )); do
+        # skip processes that have not arrived yet or are finished
+        (( AT[i] <= t && REM[i] > 0 )) || continue
+
+        if (( best == -1 )); then
+            best=$i
+        elif _has_higher_priority "$i" "$best"; then
+            best=$i
+        elif (( PRIO[i] == PRIO[best] )) && _wins_tiebreak "$i" "$best"; then
+            best=$i
+        fi
+    done
+
+    SELECTED=$best
+}
